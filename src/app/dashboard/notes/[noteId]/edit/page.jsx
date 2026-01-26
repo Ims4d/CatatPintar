@@ -1,0 +1,278 @@
+"use client";
+
+import { useState, useMemo, useEffect } from "react";
+import { useParams, useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
+import "react-quill/dist/quill.snow.css";
+import "@/app/quill-editor.css";
+import hljs from 'highlight.js';
+import 'highlight.js/styles/github.css';
+import { TrashIcon } from "@heroicons/react/24/outline";
+import toast from 'react-hot-toast';
+import ConfirmationModal from "../../../../components/dashboard/ConfirmationModal";
+import NoteEditorNavbar from "../../../../components/dashboard/NoteEditorNavbar";
+import CreateQuizModal from "../../../../components/dashboard/CreateQuizModal";
+import { useDashboard } from "../../../../../lib/contexts/DashboardContext";
+
+
+const EditNotePage = () => {
+  const router = useRouter();
+  const params = useParams();
+  const { noteId } = params;
+  const { setNoteContext } = useDashboard();
+
+  const ReactQuill = useMemo(
+    () => dynamic(() => import("react-quill"), { ssr: false }),
+    []
+  );
+
+  const [note, setNote] = useState(null);
+  const [title, setTitle] = useState("");
+  const [content, setContent] = useState("");
+  const [folderId, setFolderId] = useState("");
+  const [folders, setFolders] = useState([]);
+  
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(null); 
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [isCreateQuizModalOpen, setIsCreateQuizModalOpen] = useState(false); // New state
+
+  useEffect(() => {
+    if (!noteId) return;
+
+    const fetchData = async () => {
+      setLoading(true);
+      setError("");
+      try {
+        const [noteRes, foldersRes] = await Promise.all([
+          fetch(`/api/notes/${noteId}`),
+          fetch("/api/folders"),
+        ]);
+
+        if (!noteRes.ok) throw new Error("Catatan tidak ditemukan atau akses ditolak.");
+        if (!foldersRes.ok) throw new Error("Gagal mengambil folder.");
+
+        const noteData = await noteRes.json();
+        const foldersData = await foldersRes.json();
+
+        setNote(noteData);
+        setTitle(noteData.title);
+        setContent(noteData.content);
+        setFolderId(noteData.folderId || "");
+        setFolders(foldersData);
+        
+        // Set context for the sidebar
+        setNoteContext({ noteId, noteContent: noteData.content });
+
+      } catch (err) {
+        setError(err.message);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchData();
+
+    // Clear context on component unmount
+    return () => {
+      setNoteContext({ noteId: null, noteContent: '' });
+    }
+  }, [noteId, setNoteContext]);
+
+  // Update context when content changes
+  useEffect(() => {
+    setNoteContext(prev => ({...prev, noteContent: content}));
+  }, [content, setNoteContext]);
+
+  const handleSaveChanges = async (e) => {
+    e.preventDefault();
+    setIsSaving(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/notes/${noteId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title,
+          content,
+          folderId: folderId ? parseInt(folderId) : null,
+        }),
+      });
+      if (!res.ok) throw new Error("Gagal menyimpan perubahan.");
+      toast.success('Catatan berhasil disimpan!');
+      router.refresh();
+    } catch (err) {
+      setError(err.message);
+      toast.error(err.message);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    setIsDeleteModalOpen(false);
+    setIsDeleting(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/notes/${noteId}`, { method: "DELETE" });
+      if (!res.ok) throw new Error("Gagal menghapus catatan.");
+      toast.success('Catatan berhasil dihapus.');
+      router.push("/dashboard");
+    } catch (err) {
+      setError(err.message);
+      toast.error(err.message);
+      setIsDeleting(false);
+    }
+  };
+
+  const handleGenerate = async (type) => {
+    setIsGenerating(type);
+    setError('');
+    try {
+        if (type === 'flashcards') {
+            const url = '/api/generate/flashcards';
+            const requestBody = { noteId: parseInt(noteId) };
+
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(requestBody), 
+            });
+
+            if (!res.ok) {
+                const errData = await res.json();
+                throw new Error(errData.message || `Gagal membuat ${type}`);
+            }
+            router.push(`/dashboard/flashcards?noteId=${noteId}`);
+        }
+    } catch (err) {
+        setError(err.message);
+        toast.error(err.message);
+    } finally {
+        setIsGenerating(null);
+    }
+  };
+
+  const modules = useMemo(
+    () => ({
+      toolbar: [
+        [{ header: "1" }, { header: "2" }, { font: [] }],
+        [{ size: [] }],
+        ["bold", "italic", "underline", "strike", "blockquote"],
+        [
+          { list: "ordered" },
+          { list: "bullet" },
+          { indent: "-1" },
+          { indent: "+1" },
+        ],
+        ["link", "image", "video"],
+        ["code-block"],
+        ["clean"],
+      ],
+      clipboard: {
+        matchVisual: true,
+      },
+      syntax: {
+        highlight: (text) => hljs.highlightAuto(text).value,
+      },
+    }),
+    []
+  );
+
+  if (loading) return <div className="p-8">Memuat...</div>;
+  if (error && !note) return <div className="p-8 text-red-500">Kesalahan: {error}</div>;
+
+
+  return (
+    <div>
+      <NoteEditorNavbar
+        onGenerateFlashcards={() => handleGenerate('flashcards')}
+        onGenerateQuiz={() => setIsCreateQuizModalOpen(true)}
+        isGenerating={isGenerating}
+        noteId={noteId}
+      />
+      <div className="p-8">
+        <ConfirmationModal
+          isOpen={isDeleteModalOpen}
+          onClose={() => setIsDeleteModalOpen(false)}
+          onConfirm={handleConfirmDelete}
+          title="Hapus Catatan"
+        >
+          <p>Anda yakin ingin menghapus catatan ini? Tindakan ini tidak dapat dibatalkan.</p>
+        </ConfirmationModal>
+
+
+        <form onSubmit={handleSaveChanges} autoComplete="off">
+          <div className="flex justify-between items-start mb-8">
+              <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full text-4xl font-bold bg-transparent text-black border-none focus:outline-none focus:ring-0"
+                  placeholder="Judul Catatan"
+              />
+          </div>
+          
+          <ReactQuill
+            theme="snow"
+            value={content}
+            onChange={setContent}
+            className="quill-editor"
+            style={{ height: "100%", marginBottom: "50px" }}
+            modules={modules}
+          />
+          <div className="mt-8">
+            <label htmlFor="folder" className="block text-sm font-medium text-black">Folder</label>
+            <div className="mt-1">
+              <select
+                id="folder"
+                name="folder"
+                value={folderId}
+                onChange={(e) => setFolderId(e.target.value)}
+                className="block w-full max-w-xs px-3 py-2 text-black border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-black focus:border-black sm:text-sm"
+              >
+                <option value="">Tidak ada Folder</option>
+                {folders.map((folder) => (
+                  <option key={folder.id} value={folder.id}>{folder.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          {error && <p className="mt-4 text-sm text-red-500">{error}</p>}
+          <div className="mt-8 flex justify-between items-center">
+              <button
+                  type="button"
+                  onClick={() => setIsDeleteModalOpen(true)}
+                  disabled={isDeleting}
+                  className="flex items-center px-4 py-2 text-sm font-medium text-red-600 bg-red-100 rounded-md hover:bg-red-200 disabled:opacity-50"
+              >
+                  <TrashIcon className="w-5 h-5 mr-2" />
+                  {isDeleting ? 'Menghapus...' : 'Hapus Catatan'}
+              </button>
+              <div className="flex space-x-4">
+                  <button
+                      type="button"
+                      onClick={() => router.push("/dashboard")}
+                      className="px-4 py-2 text-sm font-medium text-black bg-gray-200 rounded-md hover:bg-gray-300"
+                  >
+                      Batal
+                  </button>
+                  <button
+                      type="submit"
+                      disabled={isSaving}
+                      className="px-4 py-2 text-sm font-medium text-white bg-black rounded-md hover:bg-gray-800 disabled:opacity-50"
+                  >
+                      {isSaving ? "Menyimpan..." : "Simpan Perubahan"}
+                  </button>
+              </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+export default EditNotePage;
